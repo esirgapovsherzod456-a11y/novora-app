@@ -1,257 +1,175 @@
-import asyncio
 import json
 import os
-from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import CommandStart
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (
-    CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    KeyboardButton,
-    Message,
-    ReplyKeyboardMarkup,
-    WebAppInfo,
-)
+import time
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "BOT_TOKENINGIZNI_BU_YERGA_QOYING")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "SIZNING_TELEGRAM_ID"))
-WEBAPP_URL = os.getenv("WEBAPP_URL", "https://sizning-domen.uz/novora/index.html")
-PRODUCTS_FILE = "products.json"
+import telebot
+from telebot import types
 
-router = Router()
+# ===== SOZLAMALAR =====
+BOT_TOKEN = "9093728747:AAGMn66vues1yORp7pOzl13E9T5kt3l38Ok"
+ADMIN_ID = 8581243392
+WEBAPP_URL = "https://SIZNING-SAYTINGIZ/index.html"  # index.html joylangan HTTPS manzil
+# ======================
 
+# Narxlar shu yerda ham turadi: mijozdan kelgan narxga ishonilmaydi.
+# index.html da narx o'zgarsa, bu yerda ham o'zgartiring.
+PRODUCTS = {
+    "p1": ("Simsiz quloqchin Pro", 119000),
+    "p2": ("Aqlli soat Series X", 165000),
+    "p3": ("Mini proyektor HD", 245000),
+    "p4": ("LED stol lampasi", 98000),
+    "bundle-vip": ("VIP To'plam (Quloqchin + Powerbank)", 189000),
+    "bundle-desk": ("Ish stoli seti", 154000),
+}
 
-class AddProductState(StatesGroup):
-    photo = State()
-    title = State()
-    price = State()
-    category = State()
+DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orders.json")
+bot = telebot.TeleBot(BOT_TOKEN, threaded=False)
 
 
-class ApproveOrderState(StatesGroup):
-    arrival_time = State()
-    pickup_code = State()
-
-
-def load_products() -> list[dict]:
-    if not os.path.exists(PRODUCTS_FILE):
-        return []
-    with open(PRODUCTS_FILE, "r", encoding="utf-8") as f:
+def load_orders():
+    if not os.path.exists(DB_FILE):
+        return {}
+    with open(DB_FILE, encoding="utf-8") as f:
         return json.load(f)
 
 
-def save_products(items: list[dict]) -> None:
-    with open(PRODUCTS_FILE, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False, indent=2)
+def save_orders():
+    with open(DB_FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(orders, f, ensure_ascii=False, indent=2)
+    os.replace(DB_FILE + ".tmp", DB_FILE)
 
 
-def main_menu_kb() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(
-                    text="🛍 NOVORA.UZ Mini App",
-                    web_app=WebAppInfo(url=WEBAPP_URL),
-                )
-            ],
-            [KeyboardButton(text="📞 Admin bilan bog‘lanish")],
-        ],
-        resize_keyboard=True,
-    )
+orders = load_orders()
 
 
-@router.message(CommandStart())
-async def cmd_start(message: Message):
-    await message.answer(
-        "<b>NOVORA.UZ</b> — soatlar, zargarlik va sovg‘alar do‘koni.\n"
-        "Katalogga kirish va buyurtma berish uchun pastdagi tugmani bosing.",
-        parse_mode="HTML",
-        reply_markup=main_menu_kb(),
-    )
+def money(n):
+    return f"{n:,}".replace(",", " ") + " so'm"
 
 
-@router.message(F.text == "📞 Admin bilan bog‘lanish")
-async def contact_admin(message: Message):
-    await message.answer(
-        "Admin: @novorauz\nTelefon: +998931673940\nKarta egasi: Esirgapov Sherzod"
-    )
+def main_keyboard():
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    kb.add(types.KeyboardButton("🛍 Do'konni ochish", web_app=types.WebAppInfo(WEBAPP_URL)))
+    return kb
 
 
-# --- ADMIN: Mahsulot qo'shish ---
-@router.message(F.text == "/add_product")
-async def add_product_start(message: Message, state: FSMContext):
-    if message.from_user.id != ADMIN_ID:
-        return
-    await state.set_state(AddProductState.photo)
-    await message.answer("1/4: Mahsulot rasmini yuboring.")
+@bot.message_handler(commands=["start"], chat_types=["private"])
+def start(m):
+    bot.send_message(m.chat.id, "NOVORA.UZ ga xush kelibsiz! Pastdagi tugma orqali do'konni oching.",
+                     reply_markup=main_keyboard())
 
 
-@router.message(AddProductState.photo, F.photo)
-async def add_product_photo(message: Message, state: FSMContext):
-    file_id = message.photo[-1].file_id
-    await state.update_data(photo=file_id)
-    await state.set_state(AddProductState.title)
-    await message.answer("2/4: Mahsulot nomini yozing.")
-
-
-@router.message(AddProductState.title)
-async def add_product_title(message: Message, state: FSMContext):
-    await state.update_data(title=message.text.strip())
-    await state.set_state(AddProductState.price)
-    await message.answer("3/4: Narxini faqat raqamda yozing (masalan: 119000).")
-
-
-@router.message(AddProductState.price)
-async def add_product_price(message: Message, state: FSMContext):
-    digits = "".join(ch for ch in message.text if ch.isdigit())
-    if not digits:
-        await message.answer("Faqat raqam kiriting, masalan: 119000")
-        return
-    await state.update_data(price=int(digits))
-    await state.set_state(AddProductState.category)
-    await message.answer("4/4: Kategoriya yozing (Soatlar / Zargarlik / Sovg‘alar).")
-
-
-@router.message(AddProductState.category)
-async def add_product_finish(message: Message, state: FSMContext):
-    data = await state.get_data()
-    products = load_products()
-    products.append(
-        {
-            "id": len(products) + 1,
-            "photo": data["photo"],
-            "title": data["title"],
-            "price": data["price"],
-            "category": message.text.strip(),
-        }
-    )
-    save_products(products)
-    await state.clear()
-    await message.answer(f"✅ Qo‘shildi: {data['title']} — {data['price']:,} so‘m")
-
-
-# --- MINI APP'DAN ZAKAZ QABUL QILISH ---
-@router.message(F.web_app_data)
-async def handle_webapp_order(message: Message, bot: Bot):
-    raw = message.web_app_data.data
+@bot.message_handler(content_types=["web_app_data"], chat_types=["private"])
+def new_order(m):
     try:
-        order = json.loads(raw)
-    except json.JSONDecodeError:
-        await message.answer("Buyurtma ma’lumotini o‘qishda xatolik bo‘ldi.")
+        data = json.loads(m.web_app_data.data)
+        customer = data["customer"]
+        lines, subtotal = [], 0
+        for item in data["items"]:
+            title, price = PRODUCTS[item["id"]]
+            qty = int(item["qty"])
+            if not 1 <= qty <= 100:
+                raise ValueError("qty")
+            subtotal += price * qty
+            lines.append(f"• {title} × {qty} = {money(price * qty)}")
+        if not lines:
+            raise ValueError("empty")
+        amount = int(data["amount_to_pay"])
+        name = str(customer["full_name"])[:100]
+        phone = str(customer["phone"])[:30]
+        region = str(customer["region"])[:60]
+        location = customer.get("location")
+        if location:
+            location = (float(location["lat"]), float(location["lon"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        bot.send_message(m.chat.id, "Buyurtmani o'qib bo'lmadi. Qaytadan urinib ko'ring.")
         return
 
-    buyer_id = message.from_user.id
-    order_id = order.get("orderId", "NV-NEW")
-    name = order.get("name", "-")
-    phone = order.get("phone", "-")
-    region = order.get("region", "-")
-    location = order.get("location")
-    amount = order.get("specialAmount", order.get("total", 0))
-    items_text = "\n".join(
-        f"• {i.get('title')} x{i.get('qty', 1)}" for i in order.get("items", [])
+    key = f"{m.chat.id}:{m.message_id}"
+    number = f"NV-{m.chat.id % 10000}-{m.message_id}"
+    warning = ""
+    if not 10 <= amount - subtotal <= 99:
+        warning = f"\n⚠️ DIQQAT: summa mos emas! To'g'ri narx: {money(subtotal)}"
+
+    text = (
+        f"🆕 Buyurtma {number}\n\n" + "\n".join(lines) +
+        f"\n\nTo'lov summasi: {money(amount)}{warning}"
+        f"\n\n👤 {name}\n📞 {phone}\n📍 {region}"
+        f"\nTelegram: {'@' + m.from_user.username if m.from_user.username else m.from_user.id}"
     )
+    orders[key] = {"chat_id": m.chat.id, "number": number, "text": text,
+                   "status": "waiting", "time": time.time()}
+    save_orders()
 
-    loc_line = (
-        f"📍 Lokatsiya: https://maps.google.com/?q={location['lat']},{location['lng']}"
-        if isinstance(location, dict) and "lat" in location
-        else "📍 Lokatsiya: O‘tkazib yuborilgan"
-    )
+    try:
+        bot.send_message(ADMIN_ID, text + "\n\n⏳ Chek kutilmoqda")
+        if location:
+            bot.send_location(ADMIN_ID, *location)
+    except Exception as e:
+        print("Adminga yuborilmadi:", e)
 
-    admin_text = (
-        f"🆕 <b>Yangi buyurtma: {order_id}</b>\n"
-        f"👤 Mijoz: {name} (<code>{buyer_id}</code>)\n"
-        f"📞 Tel: {phone}\n"
-        f"🏙 Hudud: {region}\n"
-        f"{loc_line}\n"
-        f"💳 Maxsus summa: <b>{amount:,} so‘m</b>\n"
-        f"🛒 Tovarlar:\n{items_text}\n\n"
-        f"⏳ Chek tekshiruv jarayonida."
-    )
-
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Tasdiqlash (vaqt/kod)",
-                    callback_data=f"approve:{buyer_id}:{order_id}",
-                ),
-                InlineKeyboardButton(
-                    text="❌ Rad etish",
-                    callback_data=f"reject:{buyer_id}:{order_id}",
-                ),
-            ]
-        ]
-    )
-
-    await bot.send_message(ADMIN_ID, admin_text, parse_mode="HTML", reply_markup=kb)
-
-    await message.answer(
-        f"⏳ <b>Buyurtma {order_id}</b>\n"
-        f"Chek tekshiruv jarayonida — bu 1 daqiqadan kamroq vaqt oladi.\n"
-        f"Tasdiqlangach, aniq borish vaqti shu yerda yuboriladi.",
-        parse_mode="HTML",
-    )
+    bot.send_message(m.chat.id,
+                     f"✅ Buyurtma {number} qabul qilindi.\nSumma: {money(amount)}\n\n"
+                     "📸 Endi to'lov chekining rasmini shu yerga yuboring.")
 
 
-@router.callback_query(F.data.startswith("approve:"))
-async def approve_start(callback: CallbackQuery, state: FSMContext):
-    if callback.from_user.id != ADMIN_ID:
+@bot.message_handler(content_types=["photo", "document"], chat_types=["private"])
+def receipt(m):
+    if m.content_type == "document" and not (m.document.mime_type or "").startswith(("image/", "application/pdf")):
+        bot.send_message(m.chat.id, "Chekni rasm yoki PDF qilib yuboring.")
         return
-    _, buyer_id, order_id = callback.data.split(":", 2)
-    await state.set_state(ApproveOrderState.arrival_time)
-    await state.update_data(buyer_id=int(buyer_id), order_id=order_id)
-    await callback.message.answer(
-        f"{order_id} uchun aniq borish vaqtini yozing (masalan: <i>Ertaga 15:30 da</i>):",
-        parse_mode="HTML",
-    )
-    await callback.answer()
 
-
-@router.message(ApproveOrderState.arrival_time)
-async def approve_time(message: Message, state: FSMContext):
-    await state.update_data(arrival_time=message.text.strip())
-    await state.set_state(ApproveOrderState.pickup_code)
-    await message.answer("Endi olish kodini yozing (yoki `-` deb yuboring):")
-
-
-@router.message(ApproveOrderState.pickup_code)
-async def approve_finish(message: Message, state: FSMContext, bot: Bot):
-    data = await state.get_data()
-    code = message.text.strip()
-    code_line = "" if code == "-" else f"\n🔑 Olish kodi: <b>{code}</b>"
-
-    await bot.send_message(
-        data["buyer_id"],
-        f"✅ <b>Buyurtma {data['order_id']} tasdiqlandi!</b>\n"
-        f"🕒 Borish vaqti: <b>{data['arrival_time']}</b>{code_line}",
-        parse_mode="HTML",
-    )
-    await state.clear()
-    await message.answer(f"Mijozga {data['order_id']} tasdiqi yuborildi.")
-
-
-@router.callback_query(F.data.startswith("reject:"))
-async def reject_order(callback: CallbackQuery, bot: Bot):
-    if callback.from_user.id != ADMIN_ID:
+    waiting = [(k, o) for k, o in orders.items()
+               if o["chat_id"] == m.chat.id and o["status"] == "waiting"]
+    if not waiting:
+        bot.send_message(m.chat.id, "Chek kutayotgan buyurtma yo'q. Avval do'kondan buyurtma bering.",
+                         reply_markup=main_keyboard())
         return
-    _, buyer_id, order_id = callback.data.split(":", 2)
-    await bot.send_message(
-        int(buyer_id),
-        f"❌ <b>Buyurtma {order_id}</b> bo‘yicha chek tasdiqlanmadi. "
-        f"Iltimos, tiniq chek rasmi bilan qayta yuboring yoki @novorauz ga yozing.",
-        parse_mode="HTML",
-    )
-    await callback.answer("Rad etildi")
+    key, order = max(waiting, key=lambda x: x[1]["time"])
+
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("✅ Tasdiqlash", callback_data=f"ok|{key}"),
+           types.InlineKeyboardButton("❌ Rad etish", callback_data=f"no|{key}"))
+    try:
+        bot.send_message(ADMIN_ID, "🧾 Chek keldi:\n\n" + order["text"])
+        bot.copy_message(ADMIN_ID, m.chat.id, m.message_id,
+                         caption=f"Chek: {order['number']}", reply_markup=kb)
+    except Exception as e:
+        print("Chek adminga yuborilmadi:", e)
+        bot.send_message(m.chat.id, "Chek yuborilmadi. Birozdan keyin qayta yuboring.")
+        return
+
+    order["status"] = "review"
+    save_orders()
+    bot.send_message(m.chat.id, "Chek adminga yuborildi. Tasdiqni kuting. ⏳")
 
 
-async def main():
-    bot = Bot(BOT_TOKEN)
-    dp = Dispatcher()
-    dp.include_router(router)
-    await dp.start_polling(bot)
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("ok|", "no|")))
+def decide(c):
+    if c.from_user.id != ADMIN_ID:
+        bot.answer_callback_query(c.id, "Ruxsat yo'q")
+        return
+    action, key = c.data.split("|", 1)
+    order = orders.get(key)
+    if not order or order["status"] != "review":
+        bot.answer_callback_query(c.id, "Bu buyurtma allaqachon ko'rib chiqilgan")
+        return
+
+    if action == "ok":
+        order["status"], label = "paid", "✅ Tasdiqlandi"
+        reply = f"✅ To'lovingiz tasdiqlandi! Buyurtma {order['number']} tayyorlanmoqda."
+    else:
+        order["status"], label = "waiting", "❌ Rad etildi"
+        reply = f"❌ Buyurtma {order['number']} cheki qabul qilinmadi. To'g'ri chekni qayta yuboring."
+    save_orders()
+
+    bot.answer_callback_query(c.id, label)
+    bot.edit_message_caption(f"Chek: {order['number']}\n{label}", c.message.chat.id, c.message.message_id)
+    try:
+        bot.send_message(order["chat_id"], reply)
+    except Exception as e:
+        bot.send_message(ADMIN_ID, f"Mijozga xabar bormadi: {e}")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    print("Bot ishga tushdi")
+    bot.infinity_polling()
